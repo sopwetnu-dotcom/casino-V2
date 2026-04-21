@@ -1,0 +1,732 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Neon Fortune</title>
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <script type="importmap">
+    {
+      "imports": {
+        "react": "https://esm.sh/react@18.2.0",
+        "react-dom/client": "https://esm.sh/react-dom@18.2.0/client",
+        "firebase/app": "https://esm.sh/firebase@10.8.0/app",
+        "firebase/firestore": "https://esm.sh/firebase@10.8.0/firestore",
+        "firebase/auth": "https://esm.sh/firebase@10.8.0/auth",
+        "lucide-react": "https://esm.sh/lucide-react@0.344.0"
+      }
+    }
+    </script>
+    
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body class="bg-slate-950 text-white m-0 p-0 overflow-x-hidden">
+    <div id="root"></div>
+
+    <script>
+        // ВАЖНО: Вставь свой реальный конфиг от Firebase сюда!
+        // Если оставишь как есть, игра запустится в локальном (одиночном) режиме, чтобы не было черного экрана.
+window.__firebase_config = {
+    apiKey: "AIzaSyCP8GDFFjD1lrrGMfIeGN5sjdATC6Lz5NE",
+    authDomain: "casino-fb4a4.firebaseapp.com",
+    projectId: "casino-fb4a4",
+    storageBucket: "casino-fb4a4.firebasestorage.app",
+    messagingSenderId: "769092654304",
+    appId: "1:769092654304:web:14f24caa581cdc2b9b2c85",
+    measurementId: "G-YS41HF7E5Y"
+  };
+  window.__app_id = 'neon-casino-1337';
+    </script>
+
+    <script type="text/babel" data-type="module">
+        import React, { useState, useEffect, useCallback, useRef } from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { initializeApp } from 'firebase/app';
+        import { 
+          getFirestore, doc, setDoc, getDoc, collection, onSnapshot, updateDoc, increment, query
+        } from 'firebase/firestore';
+        import { 
+          getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken 
+        } from 'firebase/auth';
+        import { 
+          Trophy, Gamepad2, Coins, Users, MousePointer2, LayoutGrid, History, Sword, TrendingUp, User
+        } from 'lucide-react';
+
+        // --- Firebase Safe Initialization ---
+        // Проверяем, настроен ли Firebase, чтобы избежать краша (черного экрана)
+        const isFirebaseConfigured = window.__firebase_config && 
+                                     window.__firebase_config.apiKey && 
+                                     window.__firebase_config.apiKey !== "ТВОЙ_API_KEY";
+
+        let app, auth, db;
+        if (isFirebaseConfigured) {
+            try {
+                app = initializeApp(window.__firebase_config);
+                auth = getAuth(app);
+                db = getFirestore(app);
+            } catch (e) {
+                console.error("Ошибка инициализации Firebase:", e);
+            }
+        }
+        
+        const appId = typeof window.__app_id !== 'undefined' ? window.__app_id : 'neon-casino-1337';
+
+        // --- Error Boundary (Защита от черного экрана) ---
+        class ErrorBoundary extends React.Component {
+          constructor(props) {
+            super(props);
+            this.state = { hasError: false, error: null };
+          }
+          static getDerivedStateFromError(error) {
+            return { hasError: true, error };
+          }
+          render() {
+            if (this.state.hasError) {
+              return (
+                <div className="min-h-screen bg-slate-900 flex flex-col items-center justify-center p-6 text-center">
+                  <div className="bg-red-500/10 border border-red-500 rounded-2xl p-6 max-w-lg">
+                    <h1 className="text-2xl font-bold text-red-500 mb-4">Ошибка рендера!</h1>
+                    <p className="text-slate-300 mb-4">Игра не смогла запуститься из-за внутренней ошибки.</p>
+                    <pre className="bg-slate-950 p-4 rounded-lg text-left text-xs text-red-400 overflow-auto whitespace-pre-wrap">
+                      {this.state.error.toString()}
+                    </pre>
+                  </div>
+                </div>
+              );
+            }
+            return this.props.children;
+          }
+        }
+
+        // --- Constants ---
+        const SYMBOLS = ['🍒', '🍋', '🍇', '💎', '🔔', '7️⃣'];
+        const PAYOUTS = { '7️⃣': 50, '💎': 25, '🔔': 15, '🍇': 10, '🍋': 5, '🍒': 3 };
+        const SUITS = ['♠️', '♥️', '♦️', '♣️'];
+        const VALUES = ['2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K', 'A'];
+
+        // --- Helpers ---
+        const createDeck = () => {
+          const deck = [];
+          for (let suit of SUITS) {
+            for (let value of VALUES) {
+              deck.push({ suit, value });
+            }
+          }
+          return deck.sort(() => Math.random() - 0.5);
+        };
+
+        const getCardValue = (card) => {
+          if (['J', 'Q', 'K'].includes(card.value)) return 10;
+          if (card.value === 'A') return 11;
+          return parseInt(card.value);
+        };
+
+        const calculateHand = (hand) => {
+          let value = 0;
+          let aces = 0;
+          for (let card of hand) {
+            value += getCardValue(card);
+            if (card.value === 'A') aces += 1;
+          }
+          while (value > 21 && aces > 0) {
+            value -= 10;
+            aces -= 1;
+          }
+          return value;
+        };
+
+        // --- Components ---
+        const Leaderboard = ({ players }) => (
+          <div className="flex flex-col gap-4 p-4 pb-24">
+            <h2 className="text-2xl font-bold text-yellow-400 flex items-center gap-2">
+              <Trophy className="w-6 h-6" /> Лидерборд
+            </h2>
+            {!isFirebaseConfigured && (
+              <div className="bg-yellow-500/20 text-yellow-500 p-3 rounded-xl text-sm mb-2 border border-yellow-500/30">
+                Мультиплеер отключен. Настрой Firebase для глобального рейтинга.
+              </div>
+            )}
+            <div className="bg-slate-800 rounded-xl overflow-hidden border border-slate-700">
+              {players.length === 0 ? (
+                <div className="p-6 text-center text-slate-400">Пока нет игроков</div>
+              ) : (
+                players.sort((a, b) => b.balance - a.balance).map((player, index) => (
+                  <div key={player.id} className={`flex items-center justify-between p-4 border-b border-slate-700 last:border-0 ${index < 3 ? 'bg-slate-700/30' : ''}`}>
+                    <div className="flex items-center gap-3">
+                      <span className={`w-6 text-center font-bold ${index === 0 ? 'text-yellow-400' : index === 1 ? 'text-gray-300' : index === 2 ? 'text-orange-500' : 'text-slate-500'}`}>
+                        {index + 1}
+                      </span>
+                      <span className="font-medium text-white">{player.username}</span>
+                    </div>
+                    <div className="flex items-center gap-1 text-yellow-400 font-bold">
+                      {player.balance.toLocaleString()} <Coins className="w-4 h-4" />
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        );
+
+        const Slots = ({ balance, updateBalance }) => {
+          const [reels, setReels] = useState(['🍒', '🍒', '🍒']);
+          const [spinning, setSpinning] = useState(false);
+          const [bet, setBet] = useState(10);
+          const [lastWin, setLastWin] = useState(0);
+
+          const spin = () => {
+            if (balance < bet || spinning) return;
+            updateBalance(-bet);
+            setSpinning(true);
+            setLastWin(0);
+
+            let intervals = [null, null, null];
+            let counts = [0, 0, 0];
+            const finalReels = [
+              SYMBOLS[Math.floor(Math.random() * SYMBOLS.length)],
+              SYMBOLS[Math.floor(Math.random() * SYMBOLS.length)],
+              SYMBOLS[Math.floor(Math.random() * SYMBOLS.length)]
+            ];
+
+            intervals.forEach((_, i) => {
+              intervals[i] = setInterval(() => {
+                setReels(prev => {
+                  const next = [...prev];
+                  next[i] = SYMBOLS[Math.floor(Math.random() * SYMBOLS.length)];
+                  return next;
+                });
+                counts[i]++;
+                if (counts[i] > 10 + i * 5) {
+                  clearInterval(intervals[i]);
+                  setReels(prev => {
+                    const next = [...prev];
+                    next[i] = finalReels[i];
+                    return next;
+                  });
+                  if (i === 2) {
+                    setSpinning(false);
+                    checkWin(finalReels);
+                  }
+                }
+              }, 100);
+            });
+          };
+
+          const checkWin = (res) => {
+            if (res[0] === res[1] && res[1] === res[2]) {
+              const winAmount = bet * PAYOUTS[res[0]];
+              updateBalance(winAmount);
+              setLastWin(winAmount);
+            } else if (res[0] === res[1] || res[1] === res[2] || res[0] === res[2]) {
+              const winAmount = Math.floor(bet * 1.5);
+              updateBalance(winAmount);
+              setLastWin(winAmount);
+            }
+          };
+
+          return (
+            <div className="flex flex-col items-center gap-8 p-4 pt-10">
+              <div className="flex gap-4 p-6 bg-slate-900 rounded-3xl border-4 border-slate-700 shadow-2xl relative">
+                <div className="absolute -top-4 left-1/2 -translate-x-1/2 bg-yellow-500 text-black px-4 py-1 rounded-full font-bold text-xs uppercase tracking-widest">Mega Slots</div>
+                {reels.map((s, i) => (
+                  <div key={i} className="w-20 h-24 bg-white rounded-lg flex items-center justify-center text-5xl shadow-inner border-2 border-slate-300">
+                    <span className={spinning ? "animate-bounce" : ""}>{s}</span>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex flex-col items-center gap-4 w-full max-w-xs">
+                {lastWin > 0 && <div className="text-2xl font-black text-green-400 animate-pulse">ВЫИГРЫШ: +{lastWin}!</div>}
+                
+                <div className="flex items-center gap-4 bg-slate-800 p-2 rounded-xl w-full justify-between">
+                  <button onClick={() => setBet(Math.max(10, bet - 10))} className="w-10 h-10 bg-slate-700 rounded-lg font-bold">-</button>
+                  <div className="text-lg font-bold">Ставка: {bet}</div>
+                  <button onClick={() => setBet(bet + 10)} className="w-10 h-10 bg-slate-700 rounded-lg font-bold">+</button>
+                </div>
+
+                <button 
+                  onClick={spin}
+                  disabled={spinning || balance < bet}
+                  className="w-full py-4 bg-gradient-to-r from-yellow-500 to-orange-600 rounded-2xl font-black text-xl shadow-lg active:scale-95 disabled:opacity-50 transition-all uppercase"
+                >
+                  {spinning ? 'Крутим...' : 'КРУТИТЬ'}
+                </button>
+              </div>
+            </div>
+          );
+        };
+
+        const Blackjack = ({ balance, updateBalance }) => {
+          const [deck, setDeck] = useState([]);
+          const [playerHand, setPlayerHand] = useState([]);
+          const [dealerHand, setDealerHand] = useState([]);
+          const [gameState, setGameState] = useState('betting');
+          const [bet, setBet] = useState(50);
+          const [message, setMessage] = useState('');
+
+          const startGame = () => {
+            if (balance < bet) return;
+            updateBalance(-bet);
+            const newDeck = createDeck();
+            const pHand = [newDeck.pop(), newDeck.pop()];
+            const dHand = [newDeck.pop(), newDeck.pop()];
+            setDeck(newDeck);
+            setPlayerHand(pHand);
+            setDealerHand(dHand);
+            setGameState('playing');
+            setMessage('');
+          };
+
+          const hit = () => {
+            const newDeck = [...deck];
+            const card = newDeck.pop();
+            const newHand = [...playerHand, card];
+            setPlayerHand(newHand);
+            setDeck(newDeck);
+            if (calculateHand(newHand) > 21) resolve('Вы проиграли (Перебор)!', false);
+          };
+
+          const stand = () => {
+            let currentDealerHand = [...dealerHand];
+            let currentDeck = [...deck];
+            while (calculateHand(currentDealerHand) < 17) {
+              currentDealerHand.push(currentDeck.pop());
+            }
+            setDealerHand(currentDealerHand);
+            setDeck(currentDeck);
+            
+            const pScore = calculateHand(playerHand);
+            const dScore = calculateHand(currentDealerHand);
+
+            if (dScore > 21 || pScore > dScore) {
+              resolve('Вы выиграли!', true, pScore === 21 && playerHand.length === 2);
+            } else if (pScore === dScore) {
+              resolve('Ничья!', 'push');
+            } else {
+              resolve('Дилер выиграл!', false);
+            }
+          };
+
+          const resolve = (msg, result, blackjack = false) => {
+            setMessage(msg);
+            setGameState('resolved');
+            if (result === true) {
+              updateBalance(blackjack ? Math.floor(bet * 2.5) : bet * 2);
+            } else if (result === 'push') {
+              updateBalance(bet);
+            }
+          };
+
+          return (
+            <div className="flex flex-col items-center gap-6 p-4">
+              <div className="w-full flex flex-col gap-4">
+                <div className="bg-slate-800 p-4 rounded-xl relative border border-slate-700">
+                   <span className="absolute -top-3 left-4 bg-slate-900 px-2 text-xs text-slate-400">Дилер</span>
+                   <div className="flex gap-2 justify-center min-h-[100px] items-center">
+                     {dealerHand.map((c, i) => (
+                       <div key={i} className="w-14 h-20 bg-white rounded-md flex flex-col items-center justify-center text-slate-900 font-bold shadow-md">
+                         <div className={c.suit === '♥️' || c.suit === '♦️' ? 'text-red-600' : ''}>{c.value}</div>
+                         <div className="text-xl">{c.suit}</div>
+                       </div>
+                     ))}
+                   </div>
+                   {gameState === 'playing' && <div className="text-center mt-2 text-yellow-500 font-bold">?</div>}
+                   {gameState === 'resolved' && <div className="text-center mt-2 text-yellow-500 font-bold">{calculateHand(dealerHand)}</div>}
+                </div>
+
+                <div className="bg-slate-800 p-4 rounded-xl relative border border-slate-700">
+                   <span className="absolute -top-3 left-4 bg-slate-900 px-2 text-xs text-slate-400">Вы</span>
+                   <div className="flex gap-2 justify-center min-h-[100px] items-center">
+                     {playerHand.map((c, i) => (
+                       <div key={i} className="w-14 h-20 bg-white rounded-md flex flex-col items-center justify-center text-slate-900 font-bold shadow-md">
+                         <div className={c.suit === '♥️' || c.suit === '♦️' ? 'text-red-600' : ''}>{c.value}</div>
+                         <div className="text-xl">{c.suit}</div>
+                       </div>
+                     ))}
+                   </div>
+                   <div className="text-center mt-2 text-green-400 font-bold">{calculateHand(playerHand)}</div>
+                </div>
+              </div>
+
+              <div className="w-full max-w-xs flex flex-col gap-4">
+                {message && <div className="text-center text-xl font-bold text-white uppercase">{message}</div>}
+                
+                {gameState === 'betting' || gameState === 'resolved' ? (
+                  <div className="flex flex-col gap-2">
+                    <div className="flex gap-2">
+                       {[10, 50, 100].map(v => (
+                         <button key={v} onClick={() => setBet(v)} className={`flex-1 py-2 rounded-lg border-2 ${bet === v ? 'border-yellow-400 bg-yellow-400/10' : 'border-slate-700'}`}>{v}</button>
+                       ))}
+                    </div>
+                    <button onClick={startGame} className="w-full py-4 bg-green-600 rounded-xl font-bold text-lg">НОВАЯ ИГРА ({bet})</button>
+                  </div>
+                ) : (
+                  <div className="flex gap-2">
+                    <button onClick={hit} className="flex-1 py-4 bg-blue-600 rounded-xl font-bold">ЕЩЕ</button>
+                    <button onClick={stand} className="flex-1 py-4 bg-red-600 rounded-xl font-bold">ХВАТИТ</button>
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        };
+
+        const Clicker = ({ updateBalance }) => {
+          const [streak, setStreak] = useState(0);
+          const [lastClick, setLastClick] = useState(0);
+
+          const handleClick = (e) => {
+            const now = Date.now();
+            const isFast = now - lastClick < 300;
+            setLastClick(now);
+            
+            const reward = isFast ? 2 : 1;
+            updateBalance(reward);
+            setStreak(prev => isFast ? prev + 1 : 0);
+
+            const ripple = document.createElement('div');
+            ripple.className = 'absolute bg-yellow-400/50 rounded-full animate-ping pointer-events-none';
+            ripple.style.width = '100px';
+            ripple.style.height = '100px';
+            ripple.style.left = `${e.clientX - 50}px`;
+            ripple.style.top = `${e.clientY - 50}px`;
+            document.body.appendChild(ripple);
+            setTimeout(() => ripple.remove(), 1000);
+          };
+
+          return (
+            <div className="flex flex-col items-center justify-center h-[70vh] p-4 gap-8">
+              <div className="text-center">
+                <h2 className="text-2xl font-bold mb-2">Ферма монет</h2>
+                <p className="text-slate-400">Кликай быстро для бонусов!</p>
+              </div>
+
+              <button 
+                onClick={handleClick}
+                className="w-48 h-48 bg-gradient-to-br from-yellow-400 to-orange-500 rounded-full shadow-[0_0_50px_rgba(234,179,8,0.3)] active:scale-90 transition-transform flex items-center justify-center border-8 border-yellow-200/20"
+              >
+                <Coins className="w-24 h-24 text-white" />
+              </button>
+
+              {streak > 5 && (
+                <div className="text-yellow-400 font-black text-2xl animate-bounce">
+                  КОМБО x2!
+                </div>
+              )}
+            </div>
+          );
+        };
+
+        const Duel = ({ balance, updateBalance, username }) => {
+          const [activeDuels, setActiveDuels] = useState([]);
+
+          useEffect(() => {
+            if (!isFirebaseConfigured || !db) return;
+            try {
+              const q = collection(db, 'artifacts', appId, 'public', 'data', 'duels');
+              return onSnapshot(q, (snapshot) => {
+                setActiveDuels(snapshot.docs.map(d => ({ id: d.id, ...d.data() })));
+              }, (err) => console.error("Duel sync err:", err));
+            } catch(e) {}
+          }, []);
+
+          const createDuel = async (bet) => {
+            if (!isFirebaseConfigured) {
+              alert("Мультиплеер недоступен. Настрой Firebase!");
+              return;
+            }
+            if (balance < bet) return;
+            updateBalance(-bet);
+            const duelId = `${Date.now()}_${username}`;
+            const newDuel = {
+              creator: username,
+              bet,
+              status: 'waiting',
+              players: [username],
+              results: null
+            };
+            try {
+              await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'duels', duelId), newDuel);
+            } catch (e) { console.error("Duel create err:", e); }
+          };
+
+          const joinDuel = async (duel) => {
+            if (balance < duel.bet) return;
+            updateBalance(-duel.bet);
+            
+            const creatorScore = Math.floor(Math.random() * 11) + 12;
+            const joinerScore = Math.floor(Math.random() * 11) + 12;
+            
+            let winner = '';
+            if (creatorScore > 21 && joinerScore > 21) winner = 'Ничья';
+            else if (creatorScore > 21) winner = username;
+            else if (joinerScore > 21) winner = duel.creator;
+            else if (creatorScore > joinerScore) winner = duel.creator;
+            else if (joinerScore > creatorScore) winner = username;
+            else winner = 'Ничья';
+
+            try {
+              await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'duels', duel.id), {
+                status: 'finished',
+                players: [duel.creator, username],
+                results: {
+                  [duel.creator]: creatorScore,
+                  [username]: joinerScore,
+                  winner
+                }
+              });
+            } catch (e) { console.error("Duel join err", e); }
+
+            if (winner === username) updateBalance(duel.bet * 2);
+            else if (winner === 'Ничья') updateBalance(duel.bet);
+          };
+
+          return (
+            <div className="flex flex-col gap-4 p-4 pb-24">
+              <div className="flex items-center justify-between">
+                <h2 className="text-xl font-bold flex items-center gap-2"><Sword className="text-red-500" /> Дуэли</h2>
+                <button onClick={() => createDuel(100)} className="bg-red-600 px-4 py-2 rounded-lg text-sm font-bold">СОЗДАТЬ (100)</button>
+              </div>
+              
+              {!isFirebaseConfigured && (
+                 <div className="bg-red-500/20 text-red-500 p-3 rounded-xl text-sm border border-red-500/30 text-center">
+                    Для дуэлей с другими игроками нужно подключить базу данных.
+                 </div>
+              )}
+
+              <div className="flex flex-col gap-3">
+                {activeDuels.filter(d => d.status === 'waiting').map(d => (
+                  <div key={d.id} className="bg-slate-800 p-4 rounded-xl flex items-center justify-between border border-slate-700">
+                    <div>
+                      <div className="font-bold text-white">{d.creator}</div>
+                      <div className="text-xs text-slate-400">Ставка: {d.bet} 💰</div>
+                    </div>
+                    {d.creator !== username && (
+                      <button onClick={() => joinDuel(d)} className="bg-green-600 px-4 py-2 rounded-lg font-bold">ПРИНЯТЬ</button>
+                    )}
+                    {d.creator === username && <span className="text-xs text-yellow-500 animate-pulse">Ожидание...</span>}
+                  </div>
+                ))}
+                {activeDuels.filter(d => d.status === 'finished').slice(0, 5).map(d => (
+                  <div key={d.id} className="bg-slate-900/50 p-3 rounded-lg border border-slate-800 text-xs flex justify-between">
+                    <span className="text-slate-400">{d.creator} vs {d.players[1]}</span>
+                    <span className="text-green-500 font-bold">Победил: {d.results.winner}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        };
+
+        function App() {
+          const [user, setUser] = useState(null);
+          const [profile, setProfile] = useState(null);
+          const [username, setUsername] = useState('');
+          const [loading, setLoading] = useState(true);
+          const [activeTab, setActiveTab] = useState('slots');
+          const [players, setPlayers] = useState([]);
+
+          useEffect(() => {
+            const init = async () => {
+              if (!isFirebaseConfigured || !auth) {
+                // Fallback: запускаем одиночный режим, если Firebase не настроен
+                console.warn("Запуск в локальном режиме. Мультиплеер отключен.");
+                setUser({ uid: 'local-' + Date.now() });
+                setLoading(false);
+                return;
+              }
+
+              try {
+                if (typeof window.__initial_auth_token !== 'undefined' && window.__initial_auth_token) {
+                  await signInWithCustomToken(auth, window.__initial_auth_token);
+                } else {
+                  await signInAnonymously(auth);
+                }
+              } catch (err) {
+                console.error("Ошибка авторизации Firebase, переходим в локальный режим:", err);
+                setUser({ uid: 'local-' + Date.now() });
+                setLoading(false);
+              }
+            };
+            init();
+
+            if (isFirebaseConfigured && auth) {
+                return onAuthStateChanged(auth, async (u) => {
+                  if (u) {
+                    setUser(u);
+                    try {
+                        const userRef = doc(db, 'artifacts', appId, 'public', 'data', 'users', u.uid);
+                        const snap = await getDoc(userRef);
+                        if (snap.exists()) setProfile(snap.data());
+                    } catch(e) { console.error("Error fetching profile", e) }
+                    setLoading(false);
+                  }
+                });
+            }
+          }, []);
+
+          // Sync players list
+          useEffect(() => {
+            if (!user || user.uid.startsWith('local') || !isFirebaseConfigured || !db) return;
+            try {
+                const q = collection(db, 'artifacts', appId, 'public', 'data', 'users');
+                return onSnapshot(q, (snapshot) => {
+                  setPlayers(snapshot.docs.map(d => ({ id: d.id, ...d.data() })));
+                }, (err) => console.error("Error syncing players:", err));
+            } catch(e) {}
+          }, [user]);
+
+          // Sync personal profile
+          useEffect(() => {
+            if (!user || user.uid.startsWith('local') || !isFirebaseConfigured || !db) return;
+            try {
+                const userRef = doc(db, 'artifacts', appId, 'public', 'data', 'users', user.uid);
+                return onSnapshot(userRef, (snap) => {
+                  if (snap.exists()) setProfile(snap.data());
+                });
+            } catch(e) {}
+          }, [user]);
+
+          const handleRegister = async () => {
+            if (!username.trim()) return;
+            const newProfile = {
+              username: username.trim(),
+              balance: 1000,
+              id: user.uid,
+              createdAt: Date.now()
+            };
+            
+            setProfile(newProfile); // Сохраняем локально всегда, чтобы интерфейс загрузился
+
+            if (isFirebaseConfigured && db && !user.uid.startsWith('local')) {
+                try {
+                    await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'users', user.uid), newProfile);
+                } catch(e) {
+                    console.error("Не удалось сохранить профиль в БД", e);
+                }
+            }
+          };
+
+          const updateBalance = async (amount) => {
+            if (!profile) return;
+            
+            // Локальное обновление для мгновенного отклика (и для оффлайн режима)
+            setProfile(prev => ({ ...prev, balance: prev.balance + amount }));
+
+            // Сохранение в базу, если она подключена
+            if (isFirebaseConfigured && db && !user.uid.startsWith('local')) {
+                try {
+                    const userRef = doc(db, 'artifacts', appId, 'public', 'data', 'users', user.uid);
+                    await updateDoc(userRef, { balance: increment(amount) });
+                } catch (e) {
+                    console.error("Ошибка синхронизации баланса", e);
+                }
+            }
+          };
+
+          if (loading) return (
+            <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center">
+              <div className="animate-spin rounded-full h-12 w-12 border-t-4 border-slate-800 border-t-yellow-500"></div>
+            </div>
+          );
+
+          if (!profile) return (
+            <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center p-6 text-center">
+              <div className="w-24 h-24 bg-yellow-500 rounded-3xl flex items-center justify-center mb-8 rotate-12 shadow-2xl">
+                <LayoutGrid className="w-12 h-12 text-black" />
+              </div>
+              <h1 className="text-4xl font-black mb-2 tracking-tighter">NEON FORTUNE</h1>
+              <p className="text-slate-400 mb-8">Добро пожаловать в элитный клуб</p>
+              
+              <div className="w-full max-w-sm space-y-4">
+                <input 
+                  type="text" 
+                  placeholder="Твой никнейм..." 
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  className="w-full bg-slate-900 border-2 border-slate-800 rounded-2xl px-6 py-4 outline-none focus:border-yellow-500 transition-colors text-white"
+                />
+                <button 
+                  onClick={handleRegister}
+                  className="w-full bg-yellow-500 text-black font-bold py-4 rounded-2xl shadow-lg active:scale-95 transition-all"
+                >
+                  ВОЙТИ В ИГРУ
+                </button>
+              </div>
+            </div>
+          );
+
+          return (
+            <div className="min-h-screen bg-slate-950 text-white font-sans overflow-x-hidden">
+              <header className="sticky top-0 z-50 bg-slate-900/80 backdrop-blur-md border-b border-white/5 p-4 flex justify-between items-center">
+                <div className="flex items-center gap-2">
+                  <div className="w-8 h-8 bg-yellow-500 rounded-lg flex items-center justify-center">
+                    <Gamepad2 className="w-5 h-5 text-black" />
+                  </div>
+                  <span className="font-black text-sm tracking-tight italic">NEON FORTUNE</span>
+                </div>
+                <div className="flex items-center gap-3 bg-black/40 px-3 py-1.5 rounded-full border border-white/10">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-yellow-400 font-bold text-sm">{profile.balance.toLocaleString()}</span>
+                    <Coins className="w-4 h-4 text-yellow-400" />
+                  </div>
+                  <div className="h-4 w-px bg-white/10" />
+                  <div className="flex items-center gap-1.5">
+                    <User className="w-3.5 h-3.5 text-slate-400" />
+                    <span className="text-xs font-medium text-slate-300">{profile.username}</span>
+                  </div>
+                </div>
+              </header>
+
+              <main className="pb-24">
+                {activeTab === 'slots' && <Slots balance={profile.balance} updateBalance={updateBalance} />}
+                {activeTab === 'blackjack' && <Blackjack balance={profile.balance} updateBalance={updateBalance} />}
+                {activeTab === 'clicker' && <Clicker updateBalance={updateBalance} />}
+                {activeTab === 'duel' && <Duel balance={profile.balance} updateBalance={updateBalance} username={profile.username} />}
+                {activeTab === 'leaderboard' && <Leaderboard players={players} />}
+              </main>
+
+              <nav className="fixed bottom-6 left-4 right-4 bg-slate-900/90 backdrop-blur-xl border border-white/10 rounded-3xl p-2 flex justify-between items-center shadow-2xl z-50 max-w-lg mx-auto">
+                <NavButton active={activeTab === 'slots'} icon={<LayoutGrid />} label="Слоты" onClick={() => setActiveTab('slots')} />
+                <NavButton active={activeTab === 'blackjack'} icon={<History />} label="Блэкджек" onClick={() => setActiveTab('blackjack')} />
+                <NavButton active={activeTab === 'clicker'} icon={<MousePointer2 />} label="Клик" onClick={() => setActiveTab('clicker')} />
+                <NavButton active={activeTab === 'duel'} icon={<Sword />} label="Дуэли" onClick={() => setActiveTab('duel')} />
+                <NavButton active={activeTab === 'leaderboard'} icon={<Trophy />} label="Топ" onClick={() => setActiveTab('leaderboard')} />
+              </nav>
+            </div>
+          );
+        }
+
+        function NavButton({ active, icon, label, onClick }) {
+          return (
+            <button 
+              onClick={onClick}
+              className={`flex flex-col items-center justify-center flex-1 py-2 gap-1 rounded-2xl transition-all ${active ? 'bg-yellow-500 text-black' : 'text-slate-400'}`}
+            >
+              {React.cloneElement(icon, { size: 20 })}
+              <span className="text-[10px] font-bold uppercase">{label}</span>
+            </button>
+          );
+        }
+
+        try {
+            const root = createRoot(document.getElementById('root'));
+            root.render(
+                <ErrorBoundary>
+                    <App />
+                </ErrorBoundary>
+            );
+        } catch (error) {
+            console.error("Ошибка при инициализации React Root:", error);
+            document.getElementById('root').innerHTML = `
+                <div style="color: #ef4444; padding: 20px; font-family: sans-serif; text-align: center;">
+                    <h2>Критическая ошибка запуска</h2>
+                    <p>Проверьте консоль браузера (F12) для получения деталей.</p>
+                </div>
+            `;
+        }
+    </script>
+</body>
+</html>
